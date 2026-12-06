@@ -90,5 +90,22 @@ html,body{margin:0;height:100%;overflow:hidden;background:#120B2A;font-family:'N
 #confetti{position:fixed;inset:0;pointer-events:none;overflow:hidden}
 #confetti i{position:absolute;top:-20px;width:10px;height:16px;border-radius:2px;animation:fall linear forwards}
 @keyframes fall{to{top:110%;transform:rotate(720deg) translateX(40px)}}
+.modes{display:flex;gap:0;border:3px solid var(--ink);border-radius:16px;overflow:hidden;box-shadow:0 5px 0 var(--ink)}
+.mode{font-family:'Lilita One',sans-serif;font-size:18px;padding:8px 22px;border:0;background:#2A1F55;color:#CFC3FF;cursor:pointer}
+.mode.on{background:linear-gradient(180deg,#FFF3A8,var(--gold));color:var(--ink)}
+.mode:focus-visible{outline:3px solid #fff;outline-offset:-4px}
+.powerbar{position:absolute;left:12px;top:50%;transform:translateY(-38%);display:flex;flex-direction:column;align-items:center;gap:6px;pointer-events:auto}
+.plabel{font-weight:800;font-size:11px;letter-spacing:.16em;color:#CFC3FF}
+.pwell{position:relative;width:46px;height:min(46vh,320px);border-radius:23px;border:3px solid var(--ink);background:rgba(20,11,46,.85);box-shadow:0 5px 0 var(--ink);overflow:hidden;cursor:ns-resize;touch-action:none}
+.pfill{position:absolute;left:0;right:0;top:0;height:0;background:linear-gradient(180deg,#3DF5E0,#FFD23F 60%,#FF5A5A)}
+.pcue{position:absolute;left:50%;top:0;width:10px;height:110%;margin-left:-5px;transform:translateY(-100%);border-radius:5px;
+  background:linear-gradient(180deg,#3D6BD8 0 3%,#F5F2EA 3% 6%,#EBCB97 6% 62%,#D9B25A 62% 64%,#1E120B 64%)}
+.pval{font-family:'Lilita One';font-size:18px;color:#fff;-webkit-text-stroke:3px var(--ink);paint-order:stroke fill;font-variant-numeric:tabular-nums}
+.side{position:absolute;right:12px;top:50%;transform:translateY(-38%);display:flex;flex-direction:column;align-items:center;gap:10px;pointer-events:auto}
+.fine{width:40px;height:min(34vh,220px);border-radius:20px;border:3px solid var(--ink);box-shadow:0 5px 0 var(--ink);cursor:ns-resize;touch-action:none;
+  background:repeating-linear-gradient(180deg,#5A4A9A 0 3px,#2A1F55 3px 12px)}
+.speed{position:absolute;left:50%;bottom:16px;transform:translateX(-50%);font-family:'Lilita One';font-size:28px;color:var(--gold);
+  -webkit-text-stroke:4px var(--ink);paint-order:stroke fill}
+.chip{display:inline-block;background:var(--c);color:var(--ink);border:3px solid var(--ink);border-radius:12px;padding:4px 10px;font-weight:800;font-size:14px;box-shadow:0 3px 0 var(--ink)}
 [hidden]{display:none !important}
 @media (prefers-reduced-motion:reduce){.logo,.big.go,.av i{animation:none}}

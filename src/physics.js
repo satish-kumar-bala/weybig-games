@@ -4,11 +4,25 @@
 // Table units: 1 wide (x), 2 long (y). Origin = top-left inside the cushions.
 
 export const R = 0.028;
-export const POCKETS = [
-  { x: 0, y: 0, r: 0.07 }, { x: 1, y: 0, r: 0.07 },
-  { x: 0, y: 1, r: 0.06 }, { x: 1, y: 1, r: 0.06 },
-  { x: 0, y: 2, r: 0.07 }, { x: 1, y: 2, r: 0.07 },
-];
+// Pocket openings differ by game (06-Dec founder): snooker pockets are tight
+// with ROUNDED jaws; pool pockets are wider with STRAIGHT angled jaws, and the
+// pool middle pockets are the widest. r = capture radius; jaw = where the
+// cushion nose ends (from the pocket centre along the rail).
+export const POCKET_SPEC = {
+  snooker: { corner: 0.058, middle: 0.054, jawC: 0.07, jawM: 0.052, J: 0.01, round: true },
+  pool: { corner: 0.074, middle: 0.078, jawC: 0.092, jawM: 0.07, J: 0.036, round: false },
+};
+export const POCKETS = [];
+export function setPocketMode(mode) {
+  const k = POCKET_SPEC[mode] || POCKET_SPEC.snooker;
+  POCKETS.length = 0;
+  POCKETS.push(
+    { x: 0, y: 0, r: k.corner }, { x: 1, y: 0, r: k.corner },
+    { x: 0, y: 1, r: k.middle }, { x: 1, y: 1, r: k.middle },
+    { x: 0, y: 2, r: k.corner }, { x: 1, y: 2, r: k.corner },
+  );
+}
+setPocketMode('snooker');
 export const DT = 1 / 240;
 const DECEL = 1.1;
 const CUSHION = 0.78;
@@ -30,20 +44,29 @@ export function seeded(str) {
 }
 
 export const D_SPOT = { x: 0.5, y: 1.72 };
-const COLOURS = ['#D7262E', '#D7262E', '#D7262E', '#D7262E', '#F2C230', '#2C6BD6', '#E46FA8', '#1B1B1B'];
+const SNOOKER = [
+  { colour: '#C8161D' }, { colour: '#C8161D' }, { colour: '#C8161D' }, { colour: '#C8161D' },
+  { colour: '#F2C230' }, { colour: '#1E9A4A' }, { colour: '#1F4FC9' }, { colour: '#E46FA8' },
+];
+// Pool: numbered balls (solids 1-7, stripes 9-15). The race uses 8 of them.
+export const POOL_COLOURS = { 1: '#F4C20D', 2: '#1D4FD8', 3: '#E02424', 4: '#6B21A8', 5: '#F97316', 6: '#15803D', 7: '#8B1A1A', 8: '#111111' };
+const POOL = [1, 2, 3, 5, 9, 10, 11, 13].map((n) => ({ number: n, colour: POOL_COLOURS[n > 8 ? n - 8 : n], stripe: n > 8 }));
 
-// One race table: cue ball in the D, 8 object balls spread out.
-export function rack(seed) {
-  const rnd = seeded('potrush-' + seed);
+// One race table: cue ball in the D (snooker) or behind the head string (pool),
+// 8 object balls spread out. mode = 'snooker' | 'pool'.
+export function rack(seed, mode = 'snooker') {
+  setPocketMode(mode);
+  const rnd = seeded('potrush-' + mode + '-' + seed);
+  const set = mode === 'pool' ? POOL : SNOOKER;
   const balls = [{ id: 'cue', x: D_SPOT.x, y: D_SPOT.y, vx: 0, vy: 0, colour: '#F7F5EE', in: false }];
-  for (let i = 0; i < COLOURS.length; i++) {
+  set.forEach((spec, i) => {
     for (let n = 0; n < 500; n++) {
       const p = { x: 0.1 + rnd() * 0.8, y: 0.12 + rnd() * 1.4 };
       const ok = balls.every((b) => Math.hypot(b.x - p.x, b.y - p.y) > 0.11) &&
         POCKETS.every((k) => Math.hypot(k.x - p.x, k.y - p.y) > 0.16);
-      if (ok) { balls.push({ id: 'b' + i, x: p.x, y: p.y, vx: 0, vy: 0, colour: COLOURS[i], in: false }); break; }
+      if (ok) { balls.push({ id: 'b' + i, x: p.x, y: p.y, vx: 0, vy: 0, in: false, ...spec }); break; }
     }
-  }
+  });
   return balls;
 }
 
