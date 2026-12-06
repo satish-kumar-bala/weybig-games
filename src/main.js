@@ -44,13 +44,14 @@ composer.addPass(new RenderPass(scene, camera));
 composer.addPass(new UnrealBloomPass(new THREE.Vector2(512, 512), 0.16, 0.3, 1.05));
 composer.addPass(new OutputPass());
 
+let lampShadow = null;
 // lighting: a long lamp over the table (three warm spots) + soft room light
 scene.add(new THREE.HemisphereLight('#D8D0FF', '#1A1428', 0.55));
 for (const z of [-0.7, 0, 0.7]) {
   const l = new THREE.SpotLight('#FFF1D6', 2.6, 6, Math.PI / 3.2, 0.7, 0.5);
   l.position.set(0, 2.4, z);
   l.target.position.set(0, 0, z);
-  if (z === 0) { l.castShadow = true; l.shadow.mapSize.set(2048, 2048); l.shadow.bias = -0.0003; l.shadow.radius = 4; }
+  if (z === 0) { lampShadow = l; l.castShadow = true; l.shadow.mapSize.set(2048, 2048); l.shadow.bias = -0.0003; l.shadow.radius = 4; }
   scene.add(l, l.target);
 }
 const key = new THREE.DirectionalLight('#FFFFFF', 0.6);
@@ -86,7 +87,7 @@ const feltTex = (mode) => canvasTex(512, 1024, (g, w, h) => {
   const grd = g.createRadialGradient(w / 2, h / 2, 60, w / 2, h / 2, h * 0.6);
   grd.addColorStop(0, hi); grd.addColorStop(1, lo);
   g.fillStyle = grd; g.fillRect(0, 0, w, h);
-  noisy(g, w, h, 10);
+  noisy(g, w, h, 4);
   g.strokeStyle = 'rgba(255,255,255,.35)'; g.lineWidth = 2;
   if (mode === 'snooker') {
     const by = h * 0.8;
@@ -140,11 +141,6 @@ const feltMat = new THREE.MeshStandardMaterial({ roughness: 0.92, metalness: 0 }
 const cushionMat = new THREE.MeshStandardMaterial({ roughness: 0.85 });
 const woodMat = new THREE.MeshPhysicalMaterial({ map: woodTex, roughness: 0.4, clearcoat: 0.3, clearcoatRoughness: 0.45 });
 
-const felt = new THREE.Mesh(new THREE.BoxGeometry(1 + 2 * CW, 0.04, 2 + 2 * CW), feltMat);
-felt.position.y = -0.02;
-felt.receiveShadow = true;
-table.add(felt);
-
 function slab(points, h, mat, y0 = 0, parent = table) {
   const sh = new THREE.Shape(points.map(([x, y]) => { const p = W2(x, y); return new THREE.Vector2(p.x, -p.z); }));
   const geo = new THREE.ExtrudeGeometry(sh, { depth: h, bevelEnabled: true, bevelSize: 0.004, bevelThickness: 0.004, bevelSegments: 2 });
@@ -155,11 +151,37 @@ function slab(points, h, mat, y0 = 0, parent = table) {
   parent.add(m);
   return m;
 }
-// wooden rail frame (rounded outer corners) with the playing area cut out
-{
+// Outline of the cloth (rectangle minus the pocket circles) or of the rail's
+// inner edge (rectangle plus the pocket circles), traced by rays from the table
+// centre, so the pockets are real holes through the cloth and the wood.
+function traceOutline(circles, mode, n = 1440) {
+  const cx = 0.5, cy = 1, x0 = -CW, x1 = 1 + CW, y0 = -CW, y1 = 2 + CW;
+  const out = [];
+  for (let i = 0; i < n; i++) {
+    const a = (i / n) * Math.PI * 2, dx = Math.cos(a), dy = Math.sin(a);
+    let t = Infinity;
+    if (dx > 1e-9) t = Math.min(t, (x1 - cx) / dx); if (dx < -1e-9) t = Math.min(t, (x0 - cx) / dx);
+    if (dy > 1e-9) t = Math.min(t, (y1 - cy) / dy); if (dy < -1e-9) t = Math.min(t, (y0 - cy) / dy);
+    for (const c of circles) {
+      const fx = c.x - cx, fy = c.y - cy, tc = fx * dx + fy * dy, d2 = fx * fx + fy * fy - tc * tc;
+      if (d2 >= c.r * c.r) continue;
+      const h = Math.sqrt(c.r * c.r - d2);
+      if (mode === 'cut') t = Math.min(t, tc - h); else t = Math.max(t, tc + h);
+    }
+    const p = W2(cx + dx * t, cy + dy * t);
+    out.push(new THREE.Vector2(p.x, -p.z));
+  }
+  return out;
+}
+function buildBed(parent) {
+  const felt = new THREE.Mesh(new THREE.ExtrudeGeometry(new THREE.Shape(traceOutline(POCKETS, 'cut')), { depth: 0.06, bevelEnabled: false }), feltMat);
+  felt.rotation.x = -Math.PI / 2;
+  felt.position.y = -0.06;
+  felt.receiveShadow = true;
+  parent.add(felt);
   const o = { x0: -CW - RW, x1: 1 + CW + RW, y0: -CW - RW, y1: 2 + CW + RW };
   const r = 0.07;
-  const P = (x, y) => { const p = W2(x, y); return [p.x, -p.z]; };
+  const P = (x, y) => { const q = W2(x, y); return [q.x, -q.z]; };
   const sh = new THREE.Shape();
   sh.moveTo(...P(o.x0 + r, o.y0));
   const pts = [[o.x1 - r, o.y0], [o.x1, o.y0, o.x1, o.y0 + r], [o.x1, o.y1 - r], [o.x1, o.y1, o.x1 - r, o.y1], [o.x0 + r, o.y1], [o.x0, o.y1, o.x0, o.y1 - r], [o.x0, o.y0 + r], [o.x0, o.y0, o.x0 + r, o.y0]];
@@ -167,18 +189,15 @@ function slab(points, h, mat, y0 = 0, parent = table) {
     if (q.length === 2) sh.lineTo(...P(q[0], q[1]));
     else sh.quadraticCurveTo(...P(q[0], q[1]), ...P(q[2], q[3]));
   }
-  const hole = new THREE.Path();
-  hole.moveTo(...P(-CW, -CW)); hole.lineTo(...P(1 + CW, -CW)); hole.lineTo(...P(1 + CW, 2 + CW)); hole.lineTo(...P(-CW, 2 + CW)); hole.lineTo(...P(-CW, -CW));
-  sh.holes.push(hole);
-  const geo = new THREE.ExtrudeGeometry(sh, { depth: 0.05, bevelEnabled: true, bevelSize: 0.012, bevelThickness: 0.012, bevelSegments: 4 });
-  const rail = new THREE.Mesh(geo, woodMat);
+  sh.holes.push(new THREE.Path(traceOutline(POCKETS.map((k) => ({ ...k, r: k.r * 1.04 })), 'join').reverse()));
+  const rail = new THREE.Mesh(new THREE.ExtrudeGeometry(sh, { depth: 0.08, bevelEnabled: true, bevelSize: 0.008, bevelThickness: 0.01, bevelSegments: 4 }), woodMat);
   rail.rotation.x = -Math.PI / 2;
-  rail.position.y = -0.012;
+  rail.position.y = -0.042;
   rail.castShadow = true; rail.receiveShadow = true;
-  table.add(rail);
+  parent.add(rail);
 }
 const apron = new THREE.Mesh(new THREE.BoxGeometry(1 + 2 * (CW + RW) - 0.04, 0.2, 2 + 2 * (CW + RW) - 0.04), woodMat);
-apron.position.y = -0.14;
+apron.position.y = -0.155;
 apron.castShadow = true;
 table.add(apron);
 for (const sx of [-0.52, 0.52]) for (const sz of [-1.02, 0, 1.02]) {
@@ -188,6 +207,8 @@ for (const sx of [-0.52, 0.52]) for (const sz of [-1.02, 0, 1.02]) {
   table.add(leg);
 }
 const leather = new THREE.MeshPhysicalMaterial({ color: '#1A120C', roughness: 0.45, clearcoat: 0.5 });
+const linerMat = new THREE.MeshStandardMaterial({ color: '#0D0906', roughness: 0.7, side: THREE.DoubleSide });
+const netMat = new THREE.MeshStandardMaterial({ color: '#0B0806', roughness: 1 });
 const brassMat = new THREE.MeshStandardMaterial({ color: '#C9A14A', roughness: 0.3, metalness: 0.9 });
 const chromeMat = new THREE.MeshStandardMaterial({ color: '#B8BEC8', roughness: 0.35, metalness: 0.55, side: THREE.DoubleSide });
 // cushions + pockets depend on the game: snooker = tight pockets, rounded jaws,
@@ -198,6 +219,7 @@ function buildPockets(mode) {
   pocketSet = new THREE.Group();
   table.add(pocketSet);
   setPocketMode(mode);
+  buildBed(pocketSet);
   const k = POCKET_SPEC[mode];
   const { jawC, jawM, J } = k;
   const noses = [];
@@ -224,23 +246,14 @@ function buildPockets(mode) {
   }
   for (const pk of POCKETS) {
     const p = W2(pk.x, pk.y);
-    const hole = new THREE.Mesh(new THREE.CylinderGeometry(pk.r * 0.95, pk.r * 0.95, 0.06, 40), new THREE.MeshBasicMaterial({ color: '#020203' }));
-    hole.position.set(p.x, 0.0, p.z);
-    pocketSet.add(hole);
-    if (k.round) {
-      const cup = new THREE.Mesh(new THREE.TorusGeometry(pk.r * 1.02, 0.014, 12, 40), leather);
-      cup.rotation.x = Math.PI / 2; cup.position.set(p.x, 0.04, p.z); cup.castShadow = true;
-      const rim = new THREE.Mesh(new THREE.TorusGeometry(pk.r * 1.02 + 0.016, 0.006, 8, 40), brassMat);
-      rim.rotation.x = Math.PI / 2; rim.position.set(p.x, 0.048, p.z);
-      pocketSet.add(cup, rim);
-    } else {
-      // pool: squarer chrome corner caps over the rail
-      const cap = new THREE.Mesh(new THREE.CylinderGeometry(pk.r * 1.15, pk.r * 1.15, 0.014, 40, 1, true, 0, Math.PI * 2), chromeMat);
-      cap.position.set(p.x, 0.045, p.z);
-      const lip = new THREE.Mesh(new THREE.TorusGeometry(pk.r * 1.05, 0.01, 10, 40), leather);
-      lip.rotation.x = Math.PI / 2; lip.position.set(p.x, 0.04, p.z);
-      pocketSet.add(cap, lip);
-    }
+    // a real pocket: leather liner going down into the table, dark net at the bottom
+    const liner = new THREE.Mesh(new THREE.CylinderGeometry(pk.r * 0.99, pk.r * 0.8, 0.058, 40, 1, true), linerMat);
+    liner.position.set(p.x, -0.029, p.z);
+    liner.receiveShadow = true;
+    const net = new THREE.Mesh(new THREE.CircleGeometry(pk.r * 0.84, 40), netMat);
+    net.rotation.x = -Math.PI / 2;
+    net.position.set(p.x, -0.056, p.z);
+    pocketSet.add(liner, net);
   }
 }
 const pearl = new THREE.MeshPhysicalMaterial({ color: '#BDB2A2', roughness: 0.5, clearcoat: 0.3, envMapIntensity: 0.4 });
@@ -263,6 +276,7 @@ const S = {
   pots: 0, streak: 0, penalty: 0,
   start: 0, elapsed: 0, finishTime: null,
   ghosts: [], shake: 0, acc: 0, wobbleT: 0, strikeT: -1, lastPower: 0,
+  view: 'cue', // 'cue' = 3D view from behind the cue ball; 'top' = whole table
 };
 
 // ---------- balls ----------
@@ -292,9 +306,21 @@ function syncBalls(dt) {
   balls.forEach((b, i) => {
     const m = ballMeshes[i];
     if (b.in) {
-      if (m.visible) { m.position.y -= dt * 0.6; if (m.position.y < -0.08) m.visible = false; }
+      // roll into the pocket mouth and drop down the liner
+      const u = m.userData;
+      if (m.visible && u.pk) {
+        const q = W2(u.pk.x, u.pk.y);
+        const k = 1 - Math.exp(-dt * 10);
+        m.position.x += (q.x - m.position.x) * k;
+        m.position.z += (q.z - m.position.z) * k;
+        u.vy = (u.vy || 0) - 2.5 * dt;
+        m.position.y = Math.max(-0.056 + R, m.position.y + u.vy * dt);
+        u.t = (u.t || 0) + dt;
+        if (u.t > 1.4) m.visible = false;
+      } else if (m.visible && !u.pk) m.visible = false;
       return;
     }
+    m.userData.pk = null; m.userData.t = 0; m.userData.vy = 0;
     m.visible = true;
     const p = W2(b.x, b.y);
     m.position.set(p.x, R, p.z);
@@ -411,6 +437,7 @@ ui.innerHTML = `
     <b class="pval" id="pval">0%</b>
   </div>
   <div class="side" id="side" hidden>
+    <button class="lens view" id="btnView" aria-label="Switch camera">TABLE<br>VIEW</button>
     <button class="lens" id="btnLens">LENS <b id="lensN">1</b></button>
     <div class="fine" id="fine" aria-label="Fine aim: drag up or down"></div>
   </div>
@@ -613,8 +640,21 @@ function aimFromPointer(e) {
   const cue = balls[0];
   S.aim = Math.atan2(local.z + 1 - cue.y, local.x + 0.5 - cue.x);
 }
-renderer.domElement.addEventListener('pointerdown', (e) => { renderer.domElement.setPointerCapture(e.pointerId); aimFromPointer(e); });
-renderer.domElement.addEventListener('pointermove', (e) => { if (e.buttons) aimFromPointer(e); });
+// cue view: swipe left/right to turn the cue; table view: tap where to aim
+let swipeX = null;
+renderer.domElement.addEventListener('pointerdown', (e) => {
+  renderer.domElement.setPointerCapture(e.pointerId);
+  if (S.view === 'cue') swipeX = e.clientX; else aimFromPointer(e);
+});
+renderer.domElement.addEventListener('pointermove', (e) => {
+  if (!e.buttons) return;
+  if (S.view === 'cue') {
+    if (swipeX === null || (S.phase !== 'aim' && S.phase !== 'countdown')) return;
+    S.aim += (e.clientX - swipeX) * 0.0035;
+    swipeX = e.clientX;
+  } else aimFromPointer(e);
+});
+renderer.domElement.addEventListener('pointerup', () => { swipeX = null; });
 
 function setPowerUI(p) {
   $('pfill').style.height = `${p * 100}%`;
@@ -665,6 +705,10 @@ window.addEventListener('keydown', (e) => {
   if (e.key === ' ') { e.preventDefault(); shoot(); }
 });
 $('btnGhost').onclick = startRace;
+$('btnView').onclick = () => {
+  S.view = S.view === 'cue' ? 'top' : 'cue';
+  $('btnView').innerHTML = S.view === 'cue' ? 'TABLE<br>VIEW' : 'CUE<br>VIEW';
+};
 $('btnLens').onclick = () => {
   if (S.lens < 1 && !S.lensOn) return;
   S.lensOn = !S.lensOn;
@@ -675,6 +719,8 @@ $('btnLens').onclick = () => {
 // ---------- camera: fit the whole table, sideways on wide screens ----------
 const camPos = new THREE.Vector3();
 const camLook = new THREE.Vector3();
+const camCur = new THREE.Vector3(0, 2, 2.5);
+const lookCur = new THREE.Vector3();
 function resize() {
   const w = window.innerWidth, h = window.innerHeight;
   renderer.setSize(w, h);
@@ -686,7 +732,7 @@ function resize() {
   const vfov = (camera.fov * Math.PI) / 180;
   const hfov = 2 * Math.atan(Math.tan(vfov / 2) * camera.aspect);
   const L = 2 + 2 * (CW + RW), Wd = 1 + 2 * (CW + RW);
-  const elev = (72 * Math.PI) / 180;
+  const elev = (58 * Math.PI) / 180;
   const sx = wide ? L : Wd, sy = wide ? Wd : L;
   const dv = ((sy * Math.sin(elev) + 0.3) / 2 / Math.tan(vfov / 2)) * (wide ? 1.55 : 1.3);
   const dh = (sx / 2 / Math.tan(hfov / 2)) * (wide ? 1.12 : 1.18);
@@ -696,6 +742,29 @@ function resize() {
 }
 window.addEventListener('resize', resize);
 resize();
+
+// ---------- auto quality: old laptop GPUs get a lighter look, phones keep the full one ----------
+const Q = { bloom: true, level: 2, n: 0, sum: 0 };
+function autoQuality(dt) {
+  if (Q.level === 0) return;
+  Q.n += 1; Q.sum += dt;
+  if (Q.n < 40) return;
+  const avg = Q.sum / Q.n;
+  Q.n = 0; Q.sum = 0;
+  if (avg < 0.026) return;
+  if (Q.level === 2) { // drop the glow pass and the soft lamp shadow
+    Q.bloom = false;
+    if (lampShadow) lampShadow.castShadow = false;
+    renderer.shadowMap.type = THREE.PCFShadowMap;
+    renderer.setPixelRatio(1);
+    Q.level = 1;
+  } else { // lightest: no shadows, simpler ball shine
+    renderer.shadowMap.enabled = false;
+    scene.traverse((o) => { if (o.material && o.material.clearcoat !== undefined) { o.material.clearcoat = 0; o.material.needsUpdate = true; } });
+    Q.level = 0;
+  }
+  resize();
+}
 
 // ---------- main loop ----------
 applyMode();
@@ -717,6 +786,7 @@ function frame(now) {
       for (const e of ev) {
         if (e.type === 'pot') {
           sfx('pot');
+          { const bi = balls.findIndex((b) => b.id === e.id); if (bi >= 0) Object.assign(ballMeshes[bi].userData, { pk: { x: e.x, y: e.y }, t: 0, vy: 0 }); }
           if (e.id === 'cue') { S.shotFoul = true; burst(e.x, e.y, '#FF5A5A', 16); } else {
             S.pots += 1; S.shotPots += 1; S.streak += 1;
             burst(e.x, e.y, balls.find((b) => b.id === e.id).colour);
@@ -781,21 +851,39 @@ function frame(now) {
   if (S.phase !== 'home' && S.phase !== 'finished') updateTrack();
 
   const t = now / 1000;
-  camera.position.copy(camPos);
+  // camera: low 3D view behind the cue ball while aiming; angled whole-table
+  // view while the balls roll; slow orbit on the home screen
+  const wantPos = new THREE.Vector3(), wantLook = new THREE.Vector3();
   if (S.phase === 'home') {
-    const ang = Math.sin(t * 0.18) * 0.5;
-    const r = Math.hypot(camPos.x, camPos.z) * 0.95;
-    camera.position.set(Math.sin(ang) * r, camPos.y * 0.62, Math.cos(ang) * r);
+    const ang = t * 0.12;
+    const r = Math.hypot(camPos.x, camPos.z, camPos.y) * 0.8;
+    wantPos.set(Math.sin(ang) * r, r * 0.42, Math.cos(ang) * r);
+    wantLook.set(0, -0.05, 0);
+  } else if (S.view === 'cue' && (aiming || S.phase === 'settle') && !cue.in) {
+    const dx = Math.cos(S.aim), dz = Math.sin(S.aim);
+    const cp = W2(cue.x, cue.y);
+    wantPos.set(cp.x - dx * 0.72, 0.36, cp.z - dz * 0.72);
+    wantLook.set(cp.x + dx * 0.7, -0.05, cp.z + dz * 0.7);
+    table.localToWorld(wantPos);
+    table.localToWorld(wantLook);
+  } else {
+    wantPos.copy(camPos);
+    wantLook.copy(camLook);
   }
+  const ck = 1 - Math.exp(-dt * (S.phase === 'home' ? 2 : 4.5));
+  camCur.lerp(wantPos, ck);
+  lookCur.lerp(wantLook, ck);
+  camera.position.copy(camCur);
   if (S.shake > 0) {
     S.shake = Math.max(0, S.shake - dt);
     camera.position.x += (Math.random() - 0.5) * S.shake * 0.05;
     camera.position.y += (Math.random() - 0.5) * S.shake * 0.05;
   }
-  camera.lookAt(camLook);
-  composer.render();
+  camera.lookAt(lookCur);
+  if (Q.bloom) composer.render(); else renderer.render(scene, camera);
+  autoQuality(dt);
   requestAnimationFrame(frame);
 }
 requestAnimationFrame(frame);
 
-if (import.meta.env.DEV) window.__potrush = { S, balls: () => balls, shoot, finish };
+if (import.meta.env.DEV) window.__potrush = { S, balls: () => balls, shoot, finish, camera, camCur, lookCur, renderer, composer, scene, Q };
