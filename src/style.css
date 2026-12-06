@@ -108,5 +108,14 @@ html,body{margin:0;height:100%;overflow:hidden;background:#120B2A;font-family:'N
   -webkit-text-stroke:4px var(--ink);paint-order:stroke fill}
 .chip{display:inline-block;background:var(--c);color:var(--ink);border:3px solid var(--ink);border-radius:12px;padding:4px 10px;font-weight:800;font-size:14px;box-shadow:0 3px 0 var(--ink)}
 .lens.view{height:auto;padding:6px 10px;font-size:13px;line-height:1.05;background:linear-gradient(180deg,#5C4BA8,#3A2C7A)}
+.howto{position:absolute;left:50%;top:150px;transform:translateX(-50%);background:rgba(20,11,46,.88);border:3px solid var(--ink);border-radius:16px;padding:10px 16px;
+  box-shadow:0 5px 0 var(--ink);text-align:center;font-weight:700;font-size:14px;color:#E9E4FF;width:min(420px,86vw)}
+.howto p{margin:2px 0}.howto b{color:var(--neon);font-family:'Lilita One';font-weight:400;letter-spacing:.04em;margin-right:6px}
+.howto small{color:var(--gold);font-weight:800}
+.spinball{position:relative;width:62px;height:62px;border-radius:50%;border:3px solid var(--ink);box-shadow:0 4px 0 var(--ink);cursor:crosshair;touch-action:none;
+  background:radial-gradient(circle at 35% 30%,#FFFFFF,#E9E6DD 55%,#A9A499)}
+.spinball::before,.spinball::after{content:'';position:absolute;background:rgba(20,11,46,.25)}
+.spinball::before{left:50%;top:10%;bottom:10%;width:1px}.spinball::after{top:50%;left:10%;right:10%;height:1px}
+.spinball i{position:absolute;left:50%;top:50%;width:14px;height:14px;margin:-7px 0 0 -7px;border-radius:50%;background:#E8242B;border:2px solid #fff;box-shadow:0 0 0 2px var(--ink);z-index:1}
 [hidden]{display:none !important}
 @media (prefers-reduced-motion:reduce){.logo,.big.go,.av i{animation:none}}

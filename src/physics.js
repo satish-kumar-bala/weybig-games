@@ -97,6 +97,12 @@ export function step(balls, events) {
       if (b.x > 1 - R) { b.x = 1 - R; bounced = Math.abs(b.vx); b.vx = -Math.abs(b.vx) * CUSHION; }
       if (b.y < R) { b.y = R; bounced = Math.abs(b.vy); b.vy = Math.abs(b.vy) * CUSHION; }
       if (b.y > 2 - R) { b.y = 2 - R; bounced = Math.abs(b.vy); b.vy = -Math.abs(b.vy) * CUSHION; }
+      if (bounced > 0 && b.spin && b.spin.x) {
+        // side spin: the cue ball comes off the cushion at a different angle
+        const kick = b.spin.x * bounced * 0.35;
+        if (b.x <= R || b.x >= 1 - R) b.vy += kick * (b.x <= R ? -1 : 1); else b.vx += kick * (b.y <= R ? 1 : -1);
+        b.spin.x *= 0.5;
+      }
       if (bounced > 0.3) events.push({ type: 'cushion', speed: bounced });
     } else {
       b.x = Math.min(1 + R, Math.max(-R, b.x));
@@ -119,6 +125,12 @@ export function step(balls, events) {
           const imp = rel * 0.97;
           a.vx -= imp * nx; a.vy -= imp * ny;
           c.vx += imp * nx; c.vy += imp * ny;
+          if (a.spin && !a.spinUsed) {
+            // top spin = cue ball follows through, back spin = screws back
+            a.vx += nx * rel * a.spin.y * 0.75;
+            a.vy += ny * rel * a.spin.y * 0.75;
+            a.spinUsed = true;
+          }
           events.push({ type: 'hit', speed: rel, a: a.id, b: c.id });
           moving = true;
         }

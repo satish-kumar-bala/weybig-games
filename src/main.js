@@ -276,6 +276,7 @@ const S = {
   pots: 0, streak: 0, penalty: 0,
   start: 0, elapsed: 0, finishTime: null,
   ghosts: [], shake: 0, acc: 0, wobbleT: 0, strikeT: -1, lastPower: 0,
+  spin: { x: 0, y: 0 }, // cue-ball contact point: x = side, y = top(+)/back(-)
   view: 'cue', // 'cue' = 3D view from behind the cue ball; 'top' = whole table
 };
 
@@ -437,11 +438,18 @@ ui.innerHTML = `
     <b class="pval" id="pval">0%</b>
   </div>
   <div class="side" id="side" hidden>
+    <div class="spinball" id="spinball" role="slider" aria-label="Spin: drag the red dot. Top = follow, bottom = screw back, sides = side spin"><i id="spindot"></i></div>
     <button class="lens view" id="btnView" aria-label="Switch camera">TABLE<br>VIEW</button>
     <button class="lens" id="btnLens">LENS <b id="lensN">1</b></button>
     <div class="fine" id="fine" aria-label="Fine aim: drag up or down"></div>
   </div>
   <div class="speed" id="speed" hidden></div>
+  <div class="howto" id="howto" hidden>
+    <p><b>AIM</b> hold and drag left / right on the table</p>
+    <p><b>SHOOT</b> hold the cue stick and pull it back, then let go</p>
+    <p><b>SPIN</b> drag the red dot on the white ball (top = follow, bottom = screw back)</p>
+    <small>more pull = more speed</small>
+  </div>
   <div class="pop" id="pop"></div>
   <div class="count" id="count"></div>
   <div class="screen podium" id="podium" hidden></div>
@@ -526,7 +534,7 @@ function startRace() {
     c.className = 'count show';
     sfx(n > 0 ? 'beep' : 'go');
     setTimeout(() => { c.className = 'count'; }, 650);
-    if (n === 0) { S.phase = 'aim'; S.start = performance.now(); return; }
+    if (n === 0) { S.phase = 'aim'; S.start = performance.now(); showHint(); return; }
     n--;
     setTimeout(tick, 800);
   };
@@ -544,6 +552,8 @@ function shoot() {
   const a = S.aim + wobble();
   cue.vx = Math.cos(a) * sp;
   cue.vy = Math.sin(a) * sp;
+  cue.spin = { x: S.spin.x, y: S.spin.y };
+  cue.spinUsed = false;
   sfx('strike', S.power);
   if (S.lensOn) { S.lens -= 1; S.lensOn = false; $('lensN').textContent = S.lens; $('btnLens').classList.remove('on'); }
   const sEl = $('speed');
@@ -559,6 +569,9 @@ function shoot() {
 }
 function endShot() {
   S.phase = 'settle';
+  S.spin = { x: 0, y: 0 };
+  setSpinUI();
+  balls[0].spin = null;
   S.power = 0;
   setPowerUI(0);
   if (S.shotFoul) {
@@ -640,21 +653,73 @@ function aimFromPointer(e) {
   const cue = balls[0];
   S.aim = Math.atan2(local.z + 1 - cue.y, local.x + 0.5 - cue.x);
 }
-// cue view: swipe left/right to turn the cue; table view: tap where to aim
+// Touch controls:
+//  - press on the CUE STICK and drag it back (down the screen) = pull; let go = shoot
+//  - press anywhere else and drag left/right = turn the cue (cue view);
+//    in table view, tap/drag where you want to aim
 let swipeX = null;
+let stickPull = null; // { y0, dirX, dirY } screen direction of "back" along the stick
+const _v = new THREE.Vector3();
+function screenOf(x, y) {
+  _v.copy(W2(x, y)); _v.y = R;
+  table.localToWorld(_v);
+  _v.project(camera);
+  const r = renderer.domElement.getBoundingClientRect();
+  return { x: r.left + (_v.x + 1) / 2 * r.width, y: r.top + (1 - _v.y) / 2 * r.height };
+}
+function onStick(e) {
+  if (S.phase !== 'aim' || balls[0].in) return null;
+  const c = balls[0];
+  const a = S.aim;
+  const p0 = screenOf(c.x, c.y);
+  const p1 = screenOf(c.x - Math.cos(a) * 0.5, c.y - Math.sin(a) * 0.5); // a point down the stick
+  let dx = p1.x - p0.x, dy = p1.y - p0.y;
+  const L = Math.hypot(dx, dy) || 1;
+  dx /= L; dy /= L;
+  const ex = e.clientX - p0.x, ey = e.clientY - p0.y;
+  const along = ex * dx + ey * dy, across = Math.abs(ex * -dy + ey * dx);
+  if (along > 8 && along < Math.max(L * 1.6, 260) && across < 46) return { x0: e.clientX, y0: e.clientY, dx, dy, len: Math.max(160, Math.min(320, L)) };
+  return null;
+}
 renderer.domElement.addEventListener('pointerdown', (e) => {
   renderer.domElement.setPointerCapture(e.pointerId);
+  unlockAudio();
+  stickPull = onStick(e);
+  if (stickPull) { S.pulling = true; hideHint(); return; }
   if (S.view === 'cue') swipeX = e.clientX; else aimFromPointer(e);
 });
 renderer.domElement.addEventListener('pointermove', (e) => {
   if (!e.buttons) return;
+  if (stickPull) {
+    const d = (e.clientX - stickPull.x0) * stickPull.dx + (e.clientY - stickPull.y0) * stickPull.dy;
+    const steps = 20 + SKILLS.power * 8;
+    S.power = Math.round(Math.max(0, Math.min(1, d / stickPull.len)) * steps) / steps;
+    setPowerUI(S.power);
+    return;
+  }
   if (S.view === 'cue') {
     if (swipeX === null || (S.phase !== 'aim' && S.phase !== 'countdown')) return;
     S.aim += (e.clientX - swipeX) * 0.0035;
     swipeX = e.clientX;
+    hideHint();
   } else aimFromPointer(e);
 });
-renderer.domElement.addEventListener('pointerup', () => { swipeX = null; });
+const endStick = () => {
+  swipeX = null;
+  if (!stickPull) return;
+  stickPull = null;
+  S.pulling = false;
+  if (S.power >= 0.03) shoot(); else { S.power = 0; setPowerUI(0); }
+};
+renderer.domElement.addEventListener('pointerup', endStick);
+renderer.domElement.addEventListener('pointercancel', () => { stickPull = null; swipeX = null; S.pulling = false; S.power = 0; setPowerUI(0); });
+let hintShown = 0;
+function showHint() {
+  if (hintShown >= 2) return;
+  hintShown += 1;
+  $('howto').hidden = false;
+}
+function hideHint() { $('howto').hidden = true; }
 
 function setPowerUI(p) {
   $('pfill').style.height = `${p * 100}%`;
@@ -696,6 +761,24 @@ fine.addEventListener('pointermove', (e) => {
   fine.style.backgroundPositionY = `${e.clientY}px`;
 });
 fine.addEventListener('pointerup', () => { fineY = null; });
+
+// spin widget: drag the red dot on the cue ball. The spin skill sets how far it can go.
+const spinball = $('spinball');
+function setSpinUI() {
+  $('spindot').style.left = `${50 + S.spin.x * 40}%`;
+  $('spindot').style.top = `${50 - S.spin.y * 40}%`;
+}
+function spinFrom(e) {
+  const r = spinball.getBoundingClientRect();
+  let x = ((e.clientX - r.left) / r.width - 0.5) * 2.5, y = -((e.clientY - r.top) / r.height - 0.5) * 2.5;
+  const max = 0.4 + SKILLS.spin * 0.06, m = Math.hypot(x, y);
+  if (m > max) { x *= max / m; y *= max / m; }
+  S.spin = { x, y };
+  setSpinUI();
+}
+spinball.addEventListener('pointerdown', (e) => { spinball.setPointerCapture(e.pointerId); spinFrom(e); });
+spinball.addEventListener('pointermove', (e) => { if (e.buttons) spinFrom(e); });
+spinball.addEventListener('dblclick', () => { S.spin = { x: 0, y: 0 }; setSpinUI(); });
 
 window.addEventListener('keydown', (e) => {
   if (e.key === 'ArrowLeft') S.aim -= e.shiftKey ? 0.002 : 0.012;
@@ -748,7 +831,7 @@ const Q = { bloom: true, level: 2, n: 0, sum: 0 };
 function autoQuality(dt) {
   if (Q.level === 0) return;
   Q.n += 1; Q.sum += dt;
-  if (Q.n < 40) return;
+  if (Q.n < 24) return;
   const avg = Q.sum / Q.n;
   Q.n = 0; Q.sum = 0;
   if (avg < 0.026) return;
@@ -764,6 +847,7 @@ function autoQuality(dt) {
     Q.level = 0;
   }
   resize();
+  renderer.compile(scene, camera);
 }
 
 // ---------- main loop ----------
@@ -836,11 +920,14 @@ function frame(now) {
       const full = toCushion(h.ball.x, h.ball.y, ux, uy);
       const len = S.lensOn ? full : Math.min(full, 0.32);
       setLine(S.lensOn ? lensLine : objLine, [[h.ball.x, h.ball.y], [h.ball.x + ux * len, h.ball.y + uy * len]]);
+      // cue ball after contact: slides off the tangent; top spin bends it forward, back spin pulls it back
       const side = dx * uy - dy * ux;
       const tx = side > 0 ? -uy : uy, ty = side > 0 ? ux : -ux;
       const cut = Math.abs(dx * ux + dy * uy);
-      const cl = 0.18 * (1 - cut + 0.2);
-      if (cut < 0.995) setLine(cueAfter, [[h.gx, h.gy], [h.gx + tx * cl, h.gy + ty * cl]]);
+      const tm = Math.sqrt(Math.max(0, 1 - cut * cut)), nm = cut * S.spin.y * 0.75;
+      let cx = tx * tm + ux * nm, cy = ty * tm + uy * nm;
+      const cm = Math.hypot(cx, cy);
+      if (cm > 0.02) { cx /= cm; cy /= cm; setLine(cueAfter, [[h.gx, h.gy], [h.gx + cx * 0.2, h.gy + cy * 0.2]]); }
     } else {
       const t = toCushion(cue.x, cue.y, dx, dy);
       setLine(aimLine, [[cue.x, cue.y], [cue.x + dx * t, cue.y + dy * t]]);
@@ -862,8 +949,8 @@ function frame(now) {
   } else if (S.view === 'cue' && (aiming || S.phase === 'settle') && !cue.in) {
     const dx = Math.cos(S.aim), dz = Math.sin(S.aim);
     const cp = W2(cue.x, cue.y);
-    wantPos.set(cp.x - dx * 0.72, 0.36, cp.z - dz * 0.72);
-    wantLook.set(cp.x + dx * 0.7, -0.05, cp.z + dz * 0.7);
+    wantPos.set(cp.x - dx * 0.78, 0.44, cp.z - dz * 0.78);
+    wantLook.set(cp.x + dx * 0.42, -0.06, cp.z + dz * 0.42);
     table.localToWorld(wantPos);
     table.localToWorld(wantLook);
   } else {
@@ -881,7 +968,7 @@ function frame(now) {
   }
   camera.lookAt(lookCur);
   if (Q.bloom) composer.render(); else renderer.render(scene, camera);
-  autoQuality(dt);
+  if (S.phase === 'home') autoQuality(dt); // decide quality before a race, never during one
   requestAnimationFrame(frame);
 }
 requestAnimationFrame(frame);
