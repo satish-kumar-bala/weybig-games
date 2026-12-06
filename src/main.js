@@ -20,7 +20,7 @@ const GHOSTS = [
   { name: 'Ravi', cap: '#FF7A45' }, { name: 'Meera', cap: '#2FD27A' },
   { name: 'Arjun', cap: '#3D8BFF' }, { name: 'Zoya', cap: '#FF4FA3' },
 ];
-const FELT = { snooker: ['#2BA35E', '#14703A'], pool: ['#2E7FD0', '#17508F'] };
+const FELT = { snooker: ['#1E8E4A', '#0E5A2C'], pool: ['#2672BE', '#123F75'] };
 
 // ---------- renderer / scene ----------
 const app = document.getElementById('app');
@@ -61,11 +61,45 @@ key.shadow.mapSize.set(1024, 1024);
 key.shadow.camera.left = -1.6; key.shadow.camera.right = 1.6; key.shadow.camera.top = 1.6; key.shadow.camera.bottom = -1.6;
 scene.add(key);
 
-const floor = new THREE.Mesh(new THREE.CircleGeometry(8, 48), new THREE.MeshStandardMaterial({ color: '#1A1430', roughness: 1 }));
+// ---------- the club room (own design): carpet, panelled walls, dim and warm ----------
+const carpetTex = (() => {
+  const c = document.createElement('canvas'); c.width = c.height = 256;
+  const g = c.getContext('2d');
+  g.fillStyle = '#3A1220'; g.fillRect(0, 0, 256, 256);
+  g.strokeStyle = 'rgba(214,160,70,.35)'; g.lineWidth = 3;
+  for (const o of [0, 128]) { g.beginPath(); g.moveTo(o, 128); g.lineTo(o + 64, 64); g.lineTo(o + 128, 128); g.lineTo(o + 64, 192); g.closePath(); g.stroke(); }
+  g.fillStyle = 'rgba(214,160,70,.4)';
+  for (const [x, y] of [[64, 128], [192, 128], [0, 0], [128, 0], [256, 0], [0, 256], [128, 256], [256, 256]]) { g.beginPath(); g.arc(x, y, 6, 0, Math.PI * 2); g.fill(); }
+  const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; t.wrapS = t.wrapT = THREE.RepeatWrapping; t.repeat.set(10, 10); return t;
+})();
+const floor = new THREE.Mesh(new THREE.PlaneGeometry(9, 9), new THREE.MeshStandardMaterial({ map: carpetTex, roughness: 1 }));
 floor.rotation.x = -Math.PI / 2;
 floor.position.y = -0.78;
 floor.receiveShadow = true;
 scene.add(floor);
+const wallTex = (() => {
+  const c = document.createElement('canvas'); c.width = 512; c.height = 512;
+  const g = c.getContext('2d');
+  g.fillStyle = '#1C2A26'; g.fillRect(0, 0, 512, 512); // dark green wallpaper
+  g.fillStyle = 'rgba(255,255,255,.04)'; for (let x = 0; x < 512; x += 32) g.fillRect(x, 0, 12, 300);
+  const w = g.createLinearGradient(0, 300, 0, 512); w.addColorStop(0, '#4A1F0F'); w.addColorStop(1, '#2C1007');
+  g.fillStyle = w; g.fillRect(0, 300, 512, 212); // wood panelling
+  g.strokeStyle = 'rgba(0,0,0,.45)'; g.lineWidth = 4;
+  for (let x = 8; x < 512; x += 128) g.strokeRect(x, 330, 112, 160);
+  g.fillStyle = '#7A4A1E'; g.fillRect(0, 296, 512, 10); // dado rail
+  const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; t.wrapS = THREE.RepeatWrapping; t.repeat.set(6, 1); return t;
+})();
+const walls = new THREE.Mesh(new THREE.CylinderGeometry(4.2, 4.2, 3.2, 8, 1, true), new THREE.MeshStandardMaterial({ map: wallTex, roughness: 0.9, side: THREE.BackSide }));
+walls.position.y = -0.78 + 1.6;
+walls.rotation.y = Math.PI / 8;
+scene.add(walls);
+// a few dim wall lamps for depth (emissive only, no extra lights = cheap)
+for (let i = 0; i < 8; i++) {
+  const a = (i / 8) * Math.PI * 2;
+  const lamp = new THREE.Mesh(new THREE.SphereGeometry(0.06, 12, 8), new THREE.MeshBasicMaterial({ color: '#FFC27A' }));
+  lamp.position.set(Math.sin(a) * 3.85, 0.75, Math.cos(a) * 3.85);
+  scene.add(lamp);
+}
 
 // ---------- textures ----------
 function canvasTex(w, h, paint) {
@@ -103,7 +137,7 @@ const feltTex = (mode) => canvasTex(512, 1024, (g, w, h) => {
 });
 const woodTex = canvasTex(1024, 256, (g, w, h) => {
   const grd = g.createLinearGradient(0, 0, 0, h);
-  grd.addColorStop(0, '#6E3416'); grd.addColorStop(0.5, '#8A4A22'); grd.addColorStop(1, '#5E2A10');
+  grd.addColorStop(0, '#3E160A'); grd.addColorStop(0.5, '#5A2412'); grd.addColorStop(1, '#341207');
   g.fillStyle = grd; g.fillRect(0, 0, w, h);
   for (let i = 0; i < 90; i++) {
     g.strokeStyle = `rgba(${30 + Math.random() * 40},${10 + Math.random() * 12},4,${0.12 + Math.random() * 0.25})`;
@@ -200,11 +234,36 @@ const apron = new THREE.Mesh(new THREE.BoxGeometry(1 + 2 * (CW + RW) - 0.04, 0.2
 apron.position.y = -0.155;
 apron.castShadow = true;
 table.add(apron);
+// turned (lathe) legs like a classic club table
+const legProfile = [[0, 0], [0.06, 0], [0.065, 0.03], [0.045, 0.06], [0.04, 0.12], [0.055, 0.2], [0.06, 0.26], [0.045, 0.32], [0.038, 0.42], [0.05, 0.5], [0.062, 0.53], [0.062, 0.56], [0, 0.56]]
+  .map(([r, y]) => new THREE.Vector2(r, y));
+const legGeo = new THREE.LatheGeometry(legProfile, 24);
 for (const sx of [-0.52, 0.52]) for (const sz of [-1.02, 0, 1.02]) {
-  const leg = new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.04, 0.55, 20), woodMat);
-  leg.position.set(sx, -0.5, sz);
+  const leg = new THREE.Mesh(legGeo, woodMat);
+  leg.position.set(sx, -0.78, sz);
   leg.castShadow = true;
   table.add(leg);
+}
+let canopyRef = null;
+// lamp canopy hanging over the table (own design): dark green shade, warm glowing underside
+{
+  const shadeMat = new THREE.MeshStandardMaterial({ color: '#173A2A', roughness: 0.5, metalness: 0.3 });
+  const brass = new THREE.MeshStandardMaterial({ color: '#B8893A', roughness: 0.35, metalness: 0.8 });
+  const canopy = new THREE.Group();
+  const body = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.07, 1.7), shadeMat);
+  canopy.add(body);
+  const glow = new THREE.Mesh(new THREE.PlaneGeometry(0.38, 1.64), new THREE.MeshBasicMaterial({ color: '#FFE9C4' }));
+  glow.rotation.x = Math.PI / 2; glow.position.y = -0.036;
+  canopy.add(glow);
+  for (const z of [-0.84, 0.84]) {
+    const trim = new THREE.Mesh(new THREE.BoxGeometry(0.44, 0.012, 0.02), brass); trim.position.set(0, -0.03, z); canopy.add(trim);
+  }
+  for (const z of [-0.6, 0.6]) {
+    const rod = new THREE.Mesh(new THREE.CylinderGeometry(0.006, 0.006, 1.6, 6), brass); rod.position.set(0, 0.83, z); canopy.add(rod);
+  }
+  canopy.position.y = 1.05;
+  table.add(canopy);
+  canopyRef = canopy;
 }
 const leather = new THREE.MeshPhysicalMaterial({ color: '#1A120C', roughness: 0.45, clearcoat: 0.5 });
 const linerMat = new THREE.MeshStandardMaterial({ color: '#0D0906', roughness: 0.7, side: THREE.DoubleSide });
@@ -949,8 +1008,8 @@ function frame(now) {
   } else if (S.view === 'cue' && (aiming || S.phase === 'settle') && !cue.in) {
     const dx = Math.cos(S.aim), dz = Math.sin(S.aim);
     const cp = W2(cue.x, cue.y);
-    wantPos.set(cp.x - dx * 0.78, 0.44, cp.z - dz * 0.78);
-    wantLook.set(cp.x + dx * 0.42, -0.06, cp.z + dz * 0.42);
+    wantPos.set(cp.x - dx * 0.95, 0.52, cp.z - dz * 0.95);
+    wantLook.set(cp.x + dx * 0.55, -0.08, cp.z + dz * 0.55);
     table.localToWorld(wantPos);
     table.localToWorld(wantLook);
   } else {
@@ -961,6 +1020,7 @@ function frame(now) {
   camCur.lerp(wantPos, ck);
   lookCur.lerp(wantLook, ck);
   camera.position.copy(camCur);
+  if (canopyRef) canopyRef.visible = camCur.y < 1.0; // never block the high table view
   if (S.shake > 0) {
     S.shake = Math.max(0, S.shake - dt);
     camera.position.x += (Math.random() - 0.5) * S.shake * 0.05;
