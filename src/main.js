@@ -226,7 +226,7 @@ function syncBalls(dt) {
 }
 
 // ---------- the player character + cue ----------
-const hero = makeCharacter({ scale: 1.5, body: '#C9C4DE', cap: '#6A48E8' });
+const hero = makeCharacter({ scale: 1.15 });
 hero.root.remove(hero.cue);
 scene.add(hero.root);
 const cueStick = new THREE.Group();
