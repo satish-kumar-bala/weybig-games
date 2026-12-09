@@ -1,11 +1,11 @@
+import { Line2 } from 'three/examples/jsm/lines/Line2.js';
+import { LineGeometry } from 'three/examples/jsm/lines/LineGeometry.js';
+import { LineMaterial } from 'three/examples/jsm/lines/LineMaterial.js';
+import { setupRaceRoom } from './room.js';
 import * as THREE from 'three';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
-import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js';
-import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
-import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
-import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
 import './style.css';
-import { R, POCKETS, POCKET_SPEC, setPocketMode, DT, MAX_SPEED, D_SPOT, rack, step, firstContact, toCushion, seeded } from './physics.js';
+import { R, POCKETS, POCKET_SPEC, setPocketMode, DT, MAX_SPEED, D_SPOT, rack, step, firstContact, tableContact, strike, CUSHION_WIDTH, followDirection, seeded } from './physics.js';
 import { sfx, unlockAudio } from './sound.js';
 
 // POT RUSH — prototype (06-Dec-2026, founder: no character; a proper 3D
@@ -24,7 +24,13 @@ const FELT = { snooker: ['#1E8E4A', '#0E5A2C'], pool: ['#2672BE', '#123F75'] };
 
 // ---------- renderer / scene ----------
 const app = document.getElementById('app');
-const renderer = new THREE.WebGLRenderer({ antialias: true });
+let renderer;
+try { renderer = new THREE.WebGLRenderer({ antialias:true }); }
+catch (error) {
+  document.getElementById('loading').innerHTML='This table needs WebGL 2. Enable hardware acceleration in your browser and reload, or <a style="color:aquamarine" target="_top" href="/scouter/game/?weekly=1">play the weekly challenge</a>.';
+  throw error;
+}
+document.getElementById('loading').remove();
 renderer.setPixelRatio(Math.min(2, window.devicePixelRatio || 1));
 renderer.shadowMap.enabled = true;
 renderer.shadowMap.type = THREE.PCFSoftShadowMap;
@@ -39,10 +45,6 @@ const camera = new THREE.PerspectiveCamera(40, 1, 0.05, 50);
 const pmrem = new THREE.PMREMGenerator(renderer);
 scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
 scene.environmentIntensity = 0.45;
-const composer = new EffectComposer(renderer);
-composer.addPass(new RenderPass(scene, camera));
-composer.addPass(new UnrealBloomPass(new THREE.Vector2(512, 512), 0.16, 0.3, 1.05));
-composer.addPass(new OutputPass());
 
 let lampShadow = null;
 // lighting: a long lamp over the table (three warm spots) + soft room light
@@ -169,7 +171,7 @@ function poolBallTex(n, colour, stripe) {
 const table = new THREE.Group();
 scene.add(table);
 const W2 = (x, y) => new THREE.Vector3(x - 0.5, 0, y - 1);
-const CW = 0.042;
+const CW = CUSHION_WIDTH;
 const RW = 0.11;
 const feltMat = new THREE.MeshStandardMaterial({ roughness: 0.92, metalness: 0 });
 const cushionMat = new THREE.MeshStandardMaterial({ roughness: 0.85 });
@@ -198,7 +200,7 @@ function traceOutline(circles, mode, n = 1440) {
     if (dy > 1e-9) t = Math.min(t, (y1 - cy) / dy); if (dy < -1e-9) t = Math.min(t, (y0 - cy) / dy);
     for (const c of circles) {
       const fx = c.x - cx, fy = c.y - cy, tc = fx * dx + fy * dy, d2 = fx * fx + fy * fy - tc * tc;
-      if (d2 >= c.r * c.r) continue;
+      if (tc <= 0 || d2 >= c.r * c.r) continue;
       const h = Math.sqrt(c.r * c.r - d2);
       if (mode === 'cut') t = Math.min(t, tc - h); else t = Math.max(t, tc + h);
     }
@@ -336,6 +338,7 @@ const S = {
   start: 0, elapsed: 0, finishTime: null,
   ghosts: [], shake: 0, acc: 0, wobbleT: 0, strikeT: -1, lastPower: 0,
   spin: { x: 0, y: 0 }, // cue-ball contact point: x = side, y = top(+)/back(-)
+  cameraHeight: 0,
   view: 'cue', // 'cue' = 3D view from behind the cue ball; 'top' = whole table
 };
 
@@ -343,16 +346,25 @@ const S = {
 let balls = [];
 let ballMeshes = [];
 const ballGeo = new THREE.SphereGeometry(R, 40, 28);
+const cueTexture = canvasTex(512,256,(g,w,h)=>{
+  g.fillStyle='#f7f5ee'; g.fillRect(0,0,w,h);
+  g.fillStyle='#9d3834';
+  for(const [u,v] of [[.12,.32],[.45,.32],[.78,.32],[.28,.68],[.61,.68],[.94,.68]]){
+    g.beginPath();g.ellipse(u*w,v*h,4,3,0,0,2*Math.PI);g.fill();
+  }
+});
 function ballMaterial(b) {
   const m = new THREE.MeshPhysicalMaterial({ color: '#ffffff', roughness: 0.06, clearcoat: 1, clearcoatRoughness: 0.02, envMapIntensity: 1.2 });
-  if (b.number) m.map = poolBallTex(b.number, b.colour, b.stripe);
+  if (b.id === 'cue') m.map=cueTexture;
+  else if (b.number) m.map = poolBallTex(b.number, b.colour, b.stripe);
   else m.color = new THREE.Color(b.colour);
   return m;
 }
 function buildBalls(seed) {
   ballMeshes.forEach((m) => table.remove(m));
   balls = rack(seed, S.mode);
-  ballMeshes = balls.map((b) => {
+  ballMeshes = balls.map((b,index) => {
+    b.meshIndex=index;
     const m = new THREE.Mesh(ballGeo, ballMaterial(b));
     m.castShadow = true;
     m.rotation.set(Math.random() * 6, Math.random() * 6, 0);
@@ -362,6 +374,13 @@ function buildBalls(seed) {
   syncBalls(0);
 }
 const _axis = new THREE.Vector3();
+const rollRotation = new THREE.Quaternion();
+function rotateBall(ball, x, y, z) {
+  const angle = Math.hypot(x,y,z);
+  if (!angle) return;
+  _axis.set(x/angle,y/angle,z/angle);
+  ballMeshes[ball.meshIndex].quaternion.premultiply(rollRotation.setFromAxisAngle(_axis,angle));
+}
 function syncBalls(dt) {
   balls.forEach((b, i) => {
     const m = ballMeshes[i];
@@ -384,11 +403,7 @@ function syncBalls(dt) {
     m.visible = true;
     const p = W2(b.x, b.y);
     m.position.set(p.x, R, p.z);
-    const sp = Math.hypot(b.vx, b.vy);
-    if (sp > 0 && dt > 0) {
-      _axis.set(b.vy, 0, -b.vx).normalize();
-      m.rotateOnWorldAxis(_axis, (sp * dt) / R);
-    }
+
   });
 }
 
@@ -414,19 +429,89 @@ const cueStick = new THREE.Group();
 }
 table.add(cueStick);
 
+// Pitch the shaft about the spin-selected contact point. Test its full length,
+// including the space it sweeps through on the backswing.
+function clearancePitch(cue, dx, dz, side, height) {
+  const cx=cue.x-dz*side, cz=cue.y+dx*side;
+  const start=Math.sqrt(R*R-side*side-height*height);
+  const end=start+1.12+.232, margin=.015;
+  function clears(angle) {
+    const c=Math.cos(angle), h=Math.sin(angle);
+    const x=cx+dx*height*h, z=cz+dz*height*h, y=R+height*c;
+    for(const b of balls) {
+      if(b===cue || b.in) continue;
+      const along=(x-b.x)*dx*c+(z-b.y)*dz*c+(R-y)*h;
+      const t=THREE.MathUtils.clamp(along,start,end);
+      if(Math.hypot(x-dx*c*t-b.x,z-dz*c*t-b.y,y+h*t-R)<R+margin)return false;
+    }
+    // The rail is highest at its timber rim. Use that height across the full rail.
+    const border=Math.min(dx>0?x/dx:dx<0?(x-1)/dx:Infinity,
+                          dz>0?z/dz:dz<0?(z-2)/dz:Infinity);
+    const railT=Math.max(start,(border-margin)/c);
+    return railT>end || y+h*railT>=.057+margin;
+  }
+  let low=.07,high=1.45;
+  if(clears(low)) return low;
+  for(let i=0;i<9;i++){const mid=(low+high)/2;if(clears(mid))high=mid;else low=mid;}
+  return high;
+}
+
+
 // ---------- aiming lines ----------
-const lineMat = new THREE.LineBasicMaterial({ color: '#ffffff', transparent: true, opacity: 0.95 });
-const faintMat = new THREE.LineDashedMaterial({ color: '#ffffff', dashSize: 0.02, gapSize: 0.015, transparent: true, opacity: 0.6 });
-const lensMat = new THREE.LineDashedMaterial({ color: '#3DF5E0', dashSize: 0.03, gapSize: 0.015 });
-const mkLine = (mat) => { const l = new THREE.Line(new THREE.BufferGeometry(), mat); table.add(l); return l; };
-const aimLine = mkLine(lineMat);
-const objLine = mkLine(lineMat);
-const cueAfter = mkLine(faintMat);
-const lensLine = mkLine(lensMat);
-const ghostRing = new THREE.Mesh(new THREE.RingGeometry(R * 0.92, R * 1.04, 40), new THREE.MeshBasicMaterial({ color: '#ffffff', side: THREE.DoubleSide, transparent: true, opacity: 0.9 }));
-ghostRing.rotation.x = -Math.PI / 2;
-table.add(ghostRing);
-const setLine = (l, pts) => { l.geometry.setFromPoints(pts.map(([x, y]) => { const p = W2(x, y); return new THREE.Vector3(p.x, R * 0.6, p.z); })); l.computeLineDistances(); l.visible = true; };
+function guide(color, linewidth, dashed = false) {
+  const geometry = new LineGeometry();
+  geometry.setPositions([0, 0, 0, 0, 0, 1]);
+  const material = new LineMaterial({color, linewidth, dashed, dashSize:0.02, gapSize:0.015,
+    transparent:true, opacity:dashed ? 0.7 : 0.94, depthWrite:false, toneMapped:false});
+  const line = new Line2(geometry, material);
+  // The endpoints change with every aim adjustment. The initial segment's bounds are obsolete.
+  line.frustumCulled = false;
+  line.visible = false;
+  table.add(line);
+  return line;
+}
+const aimLine = guide('#ffffff', 2.1);
+const objLine = guide('#68ffdb', 3);
+// At cue height the target ball can hide the entire last inch of its own guide.
+objLine.material.depthTest = false;
+objLine.renderOrder = 3;
+const cueAfter = guide('#ffffff', 1.6, true);
+function aimRing(inner, outer, color) {
+  const material = new THREE.MeshBasicMaterial({color, side:THREE.DoubleSide, transparent:true,
+    opacity:0.94, depthTest:false, depthWrite:false, toneMapped:false});
+  const ring = new THREE.Mesh(new THREE.RingGeometry(inner, outer, 48), material);
+  ring.rotation.x = -Math.PI/2;
+  ring.visible = false;
+  ring.renderOrder = 2;
+  table.add(ring);
+  return ring;
+}
+const pocketHalo = aimRing(0.94, 1.08, '#68ffdb');
+const ghostRing = aimRing(R * 0.90, R * 1.05, '#ffffff');
+function setLine(line, points) {
+  const [a,b] = points;
+  const start = line.geometry.attributes.instanceStart;
+  const end = line.geometry.attributes.instanceEnd;
+  start.setXYZ(0,a[0]-0.5,R,a[1]-1);
+  end.setXYZ(0,b[0]-0.5,R,b[1]-1);
+  start.data.needsUpdate = true; // Start and end share one interleaved buffer.
+  if (line.material.dashed) line.computeLineDistances();
+  line.visible = Math.hypot(b[0]-a[0], b[1]-a[1]) > 0.0001;
+}
+
+function guideEnd(ball, dx, dy, blocker = Infinity) {
+  const hit=tableContact(ball.x,ball.y,dx,dy,blocker);
+  if(!hit)return {length:Number.isFinite(blocker)?blocker:0,pocket:null};
+  const pocket=hit.pocket;
+  return {length:pocket ? (pocket.x-ball.x)*dx+(pocket.y-ball.y)*dy : hit.distance, pocket};
+}
+function highlightPocket(pocket) {
+  if (!pocket) return;
+  const pos = W2(pocket.x,pocket.y);
+  pocketHalo.position.set(pos.x,0.043,pos.z);
+  pocketHalo.scale.setScalar(pocket.r);
+  pocketHalo.visible = true;
+}
 
 // ---------- particles ----------
 const particles = [];
@@ -479,14 +564,23 @@ ui.innerHTML = `
         <button class="mode on" data-mode="snooker" role="radio" aria-checked="true">SNOOKER</button>
         <button class="mode" data-mode="pool" role="radio" aria-checked="false">POOL</button>
       </div>
-      <div class="skills" id="skills"></div>
+      <div class="skills" id="skills" hidden></div>
       <div class="homebtns">
         <button class="big go" id="btnGhost">GHOST RACE</button>
-        <button class="big soon" disabled>LIVE RACE <small>soon</small></button>
+        <button class="big soon" id="btnLive">LIVE RACE</button>
       </div>
-      <p class="hint">Race 4 players on the same table. First to pot ${GOAL} wins.</p>
+      <p class="hint">Pot five balls against the clock. Race four ghosts or invite a friend.</p>
+      <a class="weekly" target="_top" href="/scouter/game/?weekly=1">🏆 WEEKLY CHALLENGE · win goodies</a>
     </div>
   </div>
+  <dialog id="raceRoom">
+    <h2>Live race</h2><p id="roomStatus" role="status"></p>
+    <button id="createInvite">Create invite</button>
+    <label>Received code<textarea id="incoming" rows="2" spellcheck="false"></textarea></label>
+    <button id="joinInvite">Reply to invite</button> <button id="connectReply">Connect with reply</button>
+    <label>Your code<textarea readonly id="outgoing" rows="2"></textarea></label>
+    <button id="copyCode">Copy code</button> <button id="cancelRoom">Back</button>
+  </dialog>
   <div class="hud" id="hud" hidden>
     <div class="track" id="track"></div>
     <div class="timer" id="timer">0.0s</div>
@@ -497,17 +591,15 @@ ui.innerHTML = `
     <b class="pval" id="pval">0%</b>
   </div>
   <div class="side" id="side" hidden>
-    <div class="spinball" id="spinball" role="slider" aria-label="Spin: drag the red dot. Top = follow, bottom = screw back, sides = side spin"><i id="spindot"></i></div>
+    <div class="spinball" id="spinball" tabindex="0" role="group" aria-label="Spin: drag the red dot. Top = follow, bottom = screw back, sides = side spin"><i id="spindot"></i></div><output id="spinReadout" aria-live="polite">Center</output>
     <button class="lens view" id="btnView" aria-label="Switch camera">TABLE<br>VIEW</button>
-    <button class="lens" id="btnLens">LENS <b id="lensN">1</b></button>
+    <label class="camera-height">View height<input type="range" id="cameraHeight" min="0" max="100" value="0"></label>
+    <button class="lens" id="btnLens" title="Show cue-ball path after impact">LENS <b id="lensN">1</b></button>
     <div class="fine" id="fine" aria-label="Fine aim: drag up or down"></div>
   </div>
   <div class="speed" id="speed" hidden></div>
   <div class="howto" id="howto" hidden>
-    <p><b>AIM</b> hold and drag left / right on the table</p>
-    <p><b>SHOOT</b> hold the cue stick and pull it back, then let go</p>
-    <p><b>SPIN</b> drag the red dot on the white ball (top = follow, bottom = screw back)</p>
-    <small>more pull = more speed</small>
+    Drag to aim · Pull the cue to shoot · Raise View height to see over the table
   </div>
   <div class="pop" id="pop"></div>
   <div class="count" id="count"></div>
@@ -528,10 +620,10 @@ document.querySelectorAll('.mode').forEach((b) => {
 });
 
 function buildTrack() {
-  const rows = [{ name: 'You', cap: '#3DF5E0', you: true }, ...S.ghosts];
+  const rows = [{ name: 'You', cap: '#3DF5E0', you: true }, ...(S.live ? [{name:'Opponent',cap:'#ffae64'}] : S.ghosts)];
   $('track').innerHTML = rows.map((r, i) => `
     <div class="lane${r.you ? ' you' : ''}">
-      <span class="nm">${r.name}${r.you ? '' : ' <small>GHOST</small>'}</span>
+      <span class="nm">${r.name}${r.you || S.live ? '' : ' <small>GHOST</small>'}</span>
       <div class="rail"><div class="runner" id="run${i}" style="--c:${r.cap}"><i></i></div><div class="flag">🏁</div></div>
       <b id="pc${i}">0/${GOAL}</b>
     </div>`).join('');
@@ -543,6 +635,7 @@ function updateTrack() {
     $('pc' + i).textContent = `${n}/${GOAL}`;
   };
   lane(0, S.pots);
+  if(S.live) lane(1, S.opponentPots);
   S.ghosts.forEach((g, i) => {
     const n = g.times.filter((x) => x <= t).length;
     if (n > (g.shown || 0)) { popSmall(`${g.name} potted! ${n}/${GOAL}`, g.cap); g.shown = n; }
@@ -568,11 +661,14 @@ function popSmall(text, colour) {
 }
 
 // ---------- flow ----------
-function startRace() {
+function startRace(match = null) {
   unlockAudio();
-  S.seed = 'demo-' + Math.floor(Date.now() / 60000);
+  S.live = Boolean(match); S.opponentPots=0; S.opponentTime=null; S.disconnected=false;
+  if (match) { S.mode=match.mode; applyMode(); }
+  S.seed = match?.seed || 'demo-' + Math.floor(Date.now() / 60000);
+  S.spin={x:0,y:0}; setSpinUI();
   buildBalls(S.seed);
-  S.ghosts = makeGhosts(S.seed + S.mode);
+  S.ghosts = S.live ? [] : makeGhosts(S.seed + S.mode);
   Object.assign(S, { pots: 0, streak: 0, penalty: 0, lens: 1, lensOn: false, finishTime: null, elapsed: 0, power: 0, strikeT: -1 });
   setPowerUI(0);
   $('lensN').textContent = S.lens;
@@ -584,7 +680,8 @@ function startRace() {
   $('side').hidden = false;
   buildTrack();
   updateTrack();
-  S.aim = Math.atan2(balls[1].y - balls[0].y, balls[1].x - balls[0].x) + 0.25;
+  S.aim = Math.atan2(balls[1].y - balls[0].y, balls[1].x - balls[0].x);
+  document.body.classList.add('racing'); resize();
   S.phase = 'countdown';
   let n = 3;
   const c = $('count');
@@ -599,20 +696,13 @@ function startRace() {
   };
   tick();
 }
-function wobble() {
-  const amp = ((11 - SKILLS.accuracy) / 10) * 0.006;
-  return Math.sin(S.wobbleT * 1.7) * amp + Math.sin(S.wobbleT * 2.9) * amp * 0.4;
-}
 function shoot() {
   if (S.phase !== 'aim' || S.power < 0.03) return;
   unlockAudio();
   const cue = balls[0];
   const sp = S.power * MAX_SPEED;
-  const a = S.aim + wobble();
-  cue.vx = Math.cos(a) * sp;
-  cue.vy = Math.sin(a) * sp;
-  cue.spin = { x: S.spin.x, y: S.spin.y };
-  cue.spinUsed = false;
+  const a = S.aim;
+  strike(cue,a,sp,S.spin);
   sfx('strike', S.power);
   if (S.lensOn) { S.lens -= 1; S.lensOn = false; $('lensN').textContent = S.lens; $('btnLens').classList.remove('on'); }
   const sEl = $('speed');
@@ -630,7 +720,6 @@ function endShot() {
   S.phase = 'settle';
   S.spin = { x: 0, y: 0 };
   setSpinUI();
-  balls[0].spin = null;
   S.power = 0;
   setPowerUI(0);
   if (S.shotFoul) {
@@ -650,7 +739,10 @@ function endShot() {
 }
 function finish() {
   S.phase = 'finished';
-  S.finishTime = S.elapsed;
+  S.finishTime = (performance.now()-S.start)/1000 + S.penalty;
+  S.elapsed = S.finishTime;
+  updateTrack();
+  if (S.live) {room.report(S.pots,S.finishTime); showLiveResult(); return;}
   const rows = [{ name: 'You', time: S.finishTime, cap: '#3DF5E0', you: true }, ...S.ghosts.map((g) => ({ name: g.name, time: g.done, cap: g.cap }))]
     .sort((a, b) => a.time - b.time);
   const place = rows.findIndex((r) => r.you) + 1;
@@ -674,11 +766,12 @@ function finish() {
       <ol class="rest">${rows.slice(3).map((r, k) => `<li class="${r.you ? 'you' : ''}"><b>${k + 4}</b> ${r.name} <small>${r.time.toFixed(1)}s</small></li>`).join('')}</ol>
       <div class="reward">+${points} skill points <small>spend them on any skill</small></div>
       <div class="homebtns"><button class="big go" id="again">RACE AGAIN</button><button class="big soon" id="home2">HOME</button></div>`;
-    $('again').onclick = startRace;
+    $('again').onclick = () => startRace();
     $('home2').onclick = goHome;
   }, 1200);
 }
 function goHome() {
+  document.body.classList.remove('racing'); resize();
   S.phase = 'home';
   ['podium', 'hud', 'powerbar', 'side'].forEach((id) => { $(id).hidden = true; });
   $('home').hidden = false;
@@ -719,19 +812,16 @@ function aimFromPointer(e) {
 let swipeX = null;
 let stickPull = null; // { y0, dirX, dirY } screen direction of "back" along the stick
 const _v = new THREE.Vector3();
-function screenOf(x, y) {
-  _v.copy(W2(x, y)); _v.y = R;
-  table.localToWorld(_v);
+function stickPoint(z) {
+  _v.set(0,0,z);
+  cueStick.localToWorld(_v);
   _v.project(camera);
-  const r = renderer.domElement.getBoundingClientRect();
-  return { x: r.left + (_v.x + 1) / 2 * r.width, y: r.top + (1 - _v.y) / 2 * r.height };
+  const r=renderer.domElement.getBoundingClientRect();
+  return {x:r.left+(_v.x+1)*r.width/2,y:r.top+(1-_v.y)*r.height/2};
 }
 function onStick(e) {
   if (S.phase !== 'aim' || balls[0].in) return null;
-  const c = balls[0];
-  const a = S.aim;
-  const p0 = screenOf(c.x, c.y);
-  const p1 = screenOf(c.x - Math.cos(a) * 0.5, c.y - Math.sin(a) * 0.5); // a point down the stick
+  const p0=stickPoint(0), p1=stickPoint(-.5);
   let dx = p1.x - p0.x, dy = p1.y - p0.y;
   const L = Math.hypot(dx, dy) || 1;
   dx /= L; dy /= L;
@@ -824,29 +914,63 @@ fine.addEventListener('pointerup', () => { fineY = null; });
 // spin widget: drag the red dot on the cue ball. The spin skill sets how far it can go.
 const spinball = $('spinball');
 function setSpinUI() {
+  const label=[S.spin.y>.08?'Top':S.spin.y<-.08?'Bottom':'',S.spin.x>.08?'Right':S.spin.x<-.08?'Left':''].filter(Boolean).join(' + ') || 'Center';
+  $('spinReadout').textContent=label;
+
   $('spindot').style.left = `${50 + S.spin.x * 40}%`;
   $('spindot').style.top = `${50 - S.spin.y * 40}%`;
 }
 function spinFrom(e) {
+  if(S.phase!=='aim') return;
   const r = spinball.getBoundingClientRect();
   let x = ((e.clientX - r.left) / r.width - 0.5) * 2.5, y = -((e.clientY - r.top) / r.height - 0.5) * 2.5;
-  const max = 0.4 + SKILLS.spin * 0.06, m = Math.hypot(x, y);
+  const max = 1, m = Math.hypot(x, y);
   if (m > max) { x *= max / m; y *= max / m; }
   S.spin = { x, y };
   setSpinUI();
 }
 spinball.addEventListener('pointerdown', (e) => { spinball.setPointerCapture(e.pointerId); spinFrom(e); });
 spinball.addEventListener('pointermove', (e) => { if (e.buttons) spinFrom(e); });
-spinball.addEventListener('dblclick', () => { S.spin = { x: 0, y: 0 }; setSpinUI(); });
+spinball.addEventListener('dblclick', () => { if(S.phase!=='aim')return; S.spin = { x: 0, y: 0 }; setSpinUI(); });
 
+spinball.addEventListener('keydown', e=>{
+  if(S.phase!=='aim')return;
+  const change={ArrowLeft:[-.1,0],ArrowRight:[.1,0],ArrowUp:[0,.1],ArrowDown:[0,-.1]}[e.key];
+  if(!change && e.key!=='Home')return;
+  e.stopPropagation();e.preventDefault();
+  const x=change?S.spin.x+change[0]:0,y=change?S.spin.y+change[1]:0,scale=Math.max(1,Math.hypot(x,y));
+  S.spin={x:x/scale,y:y/scale};setSpinUI();
+});
 window.addEventListener('keydown', (e) => {
+  if (S.phase!=='aim' || e.target.closest('dialog,input,textarea')) return;
+  if (['ArrowLeft','ArrowRight','ArrowDown','ArrowUp',' '].includes(e.key)) e.preventDefault();
   if (e.key === 'ArrowLeft') S.aim -= e.shiftKey ? 0.002 : 0.012;
   if (e.key === 'ArrowRight') S.aim += e.shiftKey ? 0.002 : 0.012;
   if (e.key === 'ArrowUp') { S.power = Math.max(0, S.power - 0.05); setPowerUI(S.power); }
   if (e.key === 'ArrowDown') { S.power = Math.min(1, S.power + 0.05); setPowerUI(S.power); }
   if (e.key === ' ') { e.preventDefault(); shoot(); }
 });
-$('btnGhost').onclick = startRace;
+function showLiveResult() {
+  $('side').hidden = $('powerbar').hidden = true;
+  const pod=$('podium'); pod.hidden=false;
+  const title=S.opponentTime===null ? (S.disconnected?'Opponent disconnected':'Waiting for opponent') :
+    S.finishTime===S.opponentTime?'Tied race':S.finishTime<S.opponentTime?'You win':'Opponent wins';
+  pod.innerHTML='<h2 class="place"></h2><p class="ptime"></p><button class="big go">Back to table</button>';
+  pod.querySelector('h2').textContent=title;
+  pod.querySelector('p').textContent='Your time '+S.finishTime.toFixed(1)+'s'+(S.opponentTime===null?'':' · Opponent '+S.opponentTime.toFixed(1)+'s');
+  pod.querySelector('button').onclick=()=>{room.close();S.live=false;goHome();};
+}
+const room=setupRaceRoom({dialog:$('raceRoom'),getMode:()=>S.mode,onStart:startRace,
+  onProgress:({pots,time})=>{S.opponentPots=pots;if(time!==null)S.opponentTime=time;if(S.phase==='finished')showLiveResult();},
+  onDisconnect:()=>{S.disconnected=true;if(S.phase==='finished')showLiveResult();else pop('Opponent disconnected','miss');}
+});
+$('btnLive').onclick=()=>{unlockAudio();room.open();};
+$('btnGhost').onclick = () => startRace();
+$('cameraHeight').oninput = e => {
+  S.cameraHeight=Number(e.target.value)/100;
+  S.view='cue'; $('btnView').innerHTML='TABLE<br>VIEW';
+  hideHint();
+};
 $('btnView').onclick = () => {
   S.view = S.view === 'cue' ? 'top' : 'cue';
   $('btnView').innerHTML = S.view === 'cue' ? 'TABLE<br>VIEW' : 'CUE<br>VIEW';
@@ -864,9 +988,8 @@ const camLook = new THREE.Vector3();
 const camCur = new THREE.Vector3(0, 2, 2.5);
 const lookCur = new THREE.Vector3();
 function resize() {
-  const w = window.innerWidth, h = window.innerHeight;
+  const w = Math.max(1,app.clientWidth), h = Math.max(1,app.clientHeight);
   renderer.setSize(w, h);
-  composer.setSize(w, h);
   camera.aspect = w / h;
   camera.updateProjectionMatrix();
   const wide = w / h > 1.05;
@@ -874,7 +997,7 @@ function resize() {
   const vfov = (camera.fov * Math.PI) / 180;
   const hfov = 2 * Math.atan(Math.tan(vfov / 2) * camera.aspect);
   const L = 2 + 2 * (CW + RW), Wd = 1 + 2 * (CW + RW);
-  const elev = (58 * Math.PI) / 180;
+  const elev = 89.5 * Math.PI / 180;
   const sx = wide ? L : Wd, sy = wide ? Wd : L;
   const dv = ((sy * Math.sin(elev) + 0.3) / 2 / Math.tan(vfov / 2)) * (wide ? 1.55 : 1.3);
   const dh = (sx / 2 / Math.tan(hfov / 2)) * (wide ? 1.12 : 1.18);
@@ -886,7 +1009,7 @@ window.addEventListener('resize', resize);
 resize();
 
 // ---------- auto quality: old laptop GPUs get a lighter look, phones keep the full one ----------
-const Q = { bloom: true, level: 2, n: 0, sum: 0 };
+const Q = { level: 2, n: 0, sum: 0 };
 function autoQuality(dt) {
   if (Q.level === 0) return;
   Q.n += 1; Q.sum += dt;
@@ -895,7 +1018,6 @@ function autoQuality(dt) {
   Q.n = 0; Q.sum = 0;
   if (avg < 0.026) return;
   if (Q.level === 2) { // drop the glow pass and the soft lamp shadow
-    Q.bloom = false;
     if (lampShadow) lampShadow.castShadow = false;
     renderer.shadowMap.type = THREE.PCFShadowMap;
     renderer.setPixelRatio(1);
@@ -914,7 +1036,7 @@ applyMode();
 buildBalls('home');
 let last = performance.now();
 function frame(now) {
-  const dt = Math.min(0.05, (now - last) / 1000);
+  const dt = Math.max(0, Math.min(0.05, (now - last) / 1000));
   last = now;
   S.wobbleT += dt;
   if (['aim', 'rolling', 'settle'].includes(S.phase)) S.elapsed = (performance.now() - S.start) / 1000 + S.penalty;
@@ -925,13 +1047,13 @@ function frame(now) {
     while (S.acc >= DT) {
       S.acc -= DT;
       const ev = [];
-      moving = step(balls, ev) || moving;
+      moving = step(balls, ev, rotateBall) || moving;
       for (const e of ev) {
         if (e.type === 'pot') {
           sfx('pot');
           { const bi = balls.findIndex((b) => b.id === e.id); if (bi >= 0) Object.assign(ballMeshes[bi].userData, { pk: { x: e.x, y: e.y }, t: 0, vy: 0 }); }
           if (e.id === 'cue') { S.shotFoul = true; burst(e.x, e.y, '#FF5A5A', 16); } else {
-            S.pots += 1; S.shotPots += 1; S.streak += 1;
+            S.pots += 1; if (S.live) room.report(S.pots); S.shotPots += 1; S.streak += 1;
             burst(e.x, e.y, balls.find((b) => b.id === e.id).colour);
             pop(S.streak > 1 ? `${S.streak} IN A ROW!` : 'POT!', 'good');
             S.shake = Math.max(S.shake, 0.1);
@@ -947,7 +1069,7 @@ function frame(now) {
   // cue: behind the cue ball, pulled back by the power, thrusts forward on the shot
   const cue = balls[0];
   const aiming = S.phase === 'aim' || S.phase === 'countdown';
-  const a = S.aim + (S.phase === 'aim' ? wobble() : 0);
+  const a = S.aim;
   let back = 0.012 + S.power * 0.22;
   if (S.strikeT >= 0) {
     S.strikeT += dt;
@@ -956,19 +1078,25 @@ function frame(now) {
     if (S.strikeT > 0.35) S.strikeT = -1;
   }
   cueStick.visible = !cue.in && (aiming || S.strikeT >= 0);
+  let cuePitch=.07;
   if (cueStick.visible) {
     const cp = W2(cue.x, cue.y);
     const dx = Math.cos(a), dz = Math.sin(a);
-    cueStick.position.set(cp.x - dx * (R + back), R + 0.006, cp.z - dz * (R + back));
+    const side = R*.55*S.spin.x, height = R*.55*S.spin.y;
+    const behind = Math.sqrt(R*R-side*side-height*height)+back;
+    cuePitch=clearancePitch(cue,dx,dz,side,height);
+    const reach=behind*Math.cos(cuePitch)-height*Math.sin(cuePitch);
+    cueStick.position.set(cp.x-dx*reach-dz*side,R+height*Math.cos(cuePitch)+behind*Math.sin(cuePitch),cp.z-dz*reach+dx*side);
     cueStick.rotation.set(0, Math.atan2(dx, dz), 0);
-    cueStick.rotateX(0.07);
+    cueStick.rotateX(cuePitch);
   }
 
   // aiming lines
-  aimLine.visible = objLine.visible = cueAfter.visible = lensLine.visible = ghostRing.visible = false;
+  pocketHalo.visible = aimLine.visible = objLine.visible = cueAfter.visible = ghostRing.visible = false;
   if (aiming && !cue.in) {
     const dx = Math.cos(a), dy = Math.sin(a);
-    const h = firstContact(balls, a);
+    const contact = firstContact(balls, a);
+    const h = contact && !tableContact(cue.x,cue.y,dx,dy,contact.t) ? contact : null;
     if (h) {
       setLine(aimLine, [[cue.x, cue.y], [h.gx, h.gy]]);
       const g = W2(h.gx, h.gy);
@@ -976,19 +1104,18 @@ function frame(now) {
       ghostRing.visible = true;
       const ox = h.ball.x - h.gx, oy = h.ball.y - h.gy, ol = Math.hypot(ox, oy) || 1;
       const ux = ox / ol, uy = oy / ol;
-      const full = toCushion(h.ball.x, h.ball.y, ux, uy);
-      const len = S.lensOn ? full : Math.min(full, 0.32);
-      setLine(S.lensOn ? lensLine : objLine, [[h.ball.x, h.ball.y], [h.ball.x + ux * len, h.ball.y + uy * len]]);
-      // cue ball after contact: slides off the tangent; top spin bends it forward, back spin pulls it back
-      const side = dx * uy - dy * ux;
-      const tx = side > 0 ? -uy : uy, ty = side > 0 ? ux : -ux;
-      const cut = Math.abs(dx * ux + dy * uy);
-      const tm = Math.sqrt(Math.max(0, 1 - cut * cut)), nm = cut * S.spin.y * 0.75;
-      let cx = tx * tm + ux * nm, cy = ty * tm + uy * nm;
-      const cm = Math.hypot(cx, cy);
-      if (cm > 0.02) { cx /= cm; cy /= cm; setLine(cueAfter, [[h.gx, h.gy], [h.gx + cx * 0.2, h.gy + cy * 0.2]]); }
+      const remaining = [h.ball,...balls.filter(b => b !== h.ball && b !== cue && !b.in)];
+      const block = firstContact(remaining,Math.atan2(uy,ux));
+      const end = guideEnd(h.ball,ux,uy,block?.t);
+      highlightPocket(end.pocket);
+      setLine(objLine, [[h.ball.x,h.ball.y],[h.ball.x+ux*end.length,h.ball.y+uy*end.length]]);
+      if(S.lensOn) {
+        const after=followDirection(dx,dy,ux,uy,h.t,(S.power || .5)*MAX_SPEED,S.spin.y);
+        if(after) setLine(cueAfter,[[h.gx,h.gy],[h.gx+after.x*.2,h.gy+after.y*.2]]);
+      }
     } else {
-      const t = toCushion(cue.x, cue.y, dx, dy);
+      const {length:t,pocket} = guideEnd(cue,dx,dy);
+      highlightPocket(pocket);
       setLine(aimLine, [[cue.x, cue.y], [cue.x + dx * t, cue.y + dy * t]]);
     }
   }
@@ -1008,10 +1135,12 @@ function frame(now) {
   } else if (S.view === 'cue' && (aiming || S.phase === 'settle') && !cue.in) {
     const dx = Math.cos(S.aim), dz = Math.sin(S.aim);
     const cp = W2(cue.x, cue.y);
-    wantPos.set(cp.x - dx * 0.95, 0.52, cp.z - dz * 0.95);
+    const lift=Math.min(1,cuePitch-.07);
+    wantPos.set(cp.x-dx*.95-dz*lift*.55,.64+lift*.92,cp.z-dz*.95+dx*lift*.55);
     wantLook.set(cp.x + dx * 0.55, -0.08, cp.z + dz * 0.55);
     table.localToWorld(wantPos);
     table.localToWorld(wantLook);
+    wantPos.lerp(camPos,S.cameraHeight); wantLook.lerp(camLook,S.cameraHeight);
   } else {
     wantPos.copy(camPos);
     wantLook.copy(camLook);
@@ -1020,17 +1149,17 @@ function frame(now) {
   camCur.lerp(wantPos, ck);
   lookCur.lerp(wantLook, ck);
   camera.position.copy(camCur);
-  if (canopyRef) canopyRef.visible = camCur.y < 1.0; // never block the high table view
+  if (canopyRef) canopyRef.visible = S.phase==='home' && camCur.y < 1.0; // never block the high table view
   if (S.shake > 0) {
     S.shake = Math.max(0, S.shake - dt);
     camera.position.x += (Math.random() - 0.5) * S.shake * 0.05;
     camera.position.y += (Math.random() - 0.5) * S.shake * 0.05;
   }
   camera.lookAt(lookCur);
-  if (Q.bloom) composer.render(); else renderer.render(scene, camera);
+  renderer.render(scene, camera);
   if (S.phase === 'home') autoQuality(dt); // decide quality before a race, never during one
   requestAnimationFrame(frame);
 }
 requestAnimationFrame(frame);
 
-if (import.meta.env.DEV) window.__potrush = { S, balls: () => balls, shoot, finish, camera, camCur, lookCur, renderer, composer, scene, Q };
+if (import.meta.env.DEV) window.__potrush = { S, balls: () => balls, shoot, finish, camera, camCur, lookCur, renderer, scene, Q };
