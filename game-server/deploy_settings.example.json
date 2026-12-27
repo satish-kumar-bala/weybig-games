@@ -1,0 +1,8 @@
+{
+  "profile": "default",
+  "region": "ap-south-1",
+  "account": "000000000000",
+  "owner_check_url": "https://ADMIN-SERVER-ADDRESS/",
+  "waitlist_url": "https://WAITLIST-SERVER-ADDRESS/",
+  "origins": ["https://weybig.com", "https://www.weybig.com", "http://localhost:5173", "http://localhost:5180"]
+}
