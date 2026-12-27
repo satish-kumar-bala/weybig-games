@@ -21,8 +21,11 @@ The source of the games on weybig.com, kept apart from everything else so it can
 Each new game gets its own folder here (game + page), and its server actions go in `game-server/`.
 Nothing from the admin side, the waitlists, payments or business documents ever goes in this repo.
 
-## Before this repo is made public
+## Licence
 
-- Read every file and the whole commit history once more.
-- The page and game talk only to public addresses; no keys, passwords or account numbers in any file.
-- Decide the licence.
+No licence yet: you may read the code, but copying or reusing it is not allowed (all rights reserved).
+
+## Rule for this public repo
+
+No keys, passwords, AWS account numbers, people's data, admin code or business documents, ever.
+Server settings live in `game-server/deploy_settings.json`, which is never committed.
